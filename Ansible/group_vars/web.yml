@@ -1,0 +1,22 @@
+---
+web_package: nginx
+web_service: nginx
+web_root: /var/www/html
+
+web_packages:
+  - nginx
+  - python3-flask
+  - python3-psycopg2
+  - gunicorn
+
+web_app_name: dr-demo
+web_app_root: /opt/dr-demo
+web_app_port: 8000
+web_app_user: www-data
+web_app_group: www-data
+web_app_env_dir: /etc/dr-demo
+web_app_env_file: /etc/dr-demo/dr-demo.env
+
+# vault_dr_demo_password is loaded explicitly for the web play in site.yml. The
+# rendered environment file is root-owned and is never logged by Ansible.
+dr_app_db_password: "{{ vault_dr_demo_password }}"

@@ -1,0 +1,22 @@
+[Unit]
+Description=Create and verify a DR demonstration PostgreSQL backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+TimeoutStartSec=12min
+StandardOutput=journal
+StandardError=journal
+WorkingDirectory={{ ansible_project_path }}
+Environment=HOME=/root
+Environment=ANSIBLE_CONFIG={{ ansible_project_path }}/ansible.cfg
+Environment=ANSIBLE_HOST_KEY_CHECKING=True
+Environment="ANSIBLE_SSH_ARGS=-F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o PreferredAuthentications=publickey -o ControlMaster=no -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o UserKnownHostsFile={{ backup_known_hosts_file }} -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519"
+ExecStartPre=/usr/bin/test -f {{ backup_vault_password_file }}
+ExecStartPre=/usr/bin/test -s {{ backup_vault_password_file }}
+ExecStartPre=/usr/bin/test -s {{ backup_known_hosts_file }}
+ExecStart=/home/vagrant/.venvs/dr-ansible/bin/ansible-playbook --inventory {{ ansible_project_path }}/inventory.ini --limit db1 --vault-password-file {{ backup_vault_password_file }} {{ ansible_project_path }}/playbooks/backup.yml

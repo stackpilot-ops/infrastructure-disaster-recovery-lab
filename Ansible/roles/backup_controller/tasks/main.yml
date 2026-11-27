@@ -1,0 +1,42 @@
+---
+- name: Create protected backup root on the control node
+  ansible.builtin.file:
+    path: "{{ dr_backup_root }}"
+    state: directory
+    owner: "{{ backup_controller_user }}"
+    group: "{{ backup_controller_user }}"
+    mode: "0700"
+
+- name: Create the root-only directory for backup service credentials
+  ansible.builtin.file:
+    path: /etc/dr-demo
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Create backup staging root on the database node
+  ansible.builtin.file:
+    path: "{{ dr_backup_staging_dir }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0700"
+  delegate_to: db1
+
+- name: Install the backup systemd service
+  ansible.builtin.template:
+    src: dr-demo-backup.service.j2
+    dest: /etc/systemd/system/dr-demo-backup.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+- name: Install the backup systemd timer
+  ansible.builtin.template:
+    src: dr-demo-backup.timer.j2
+    dest: /etc/systemd/system/dr-demo-backup.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd

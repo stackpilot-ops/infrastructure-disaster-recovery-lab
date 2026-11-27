@@ -1,0 +1,40 @@
+---
+- name: Webszerverek konfigurálása
+  hosts: web
+  become: true
+
+  tasks:
+    - name: APT csomaglista frissítése
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Nginx telepítése
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+
+    - name: Nginx engedélyezése és elindítása
+      ansible.builtin.service:
+        name: nginx
+        state: started
+        enabled: true
+
+    - name: Egyedi kezdőoldal létrehozása
+      ansible.builtin.copy:
+        dest: /var/www/html/index.html
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          <!doctype html>
+          <html lang="hu">
+          <head>
+            <meta charset="utf-8">
+            <title>{{ inventory_hostname }}</title>
+          </head>
+          <body>
+            <h1>{{ inventory_hostname }}</h1>
+            <p>Ezt az oldalt Ansible konfigurálta.</p>
+          </body>
+          </html>

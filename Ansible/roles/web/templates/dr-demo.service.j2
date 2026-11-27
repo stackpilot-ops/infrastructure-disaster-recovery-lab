@@ -1,0 +1,20 @@
+[Unit]
+Description=DR demonstration Flask application
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ web_app_user }}
+Group={{ web_app_group }}
+WorkingDirectory={{ web_app_root }}
+EnvironmentFile={{ web_app_env_file }}
+ExecStart=/usr/bin/gunicorn --workers 2 --bind 127.0.0.1:{{ web_app_port }} app:app
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

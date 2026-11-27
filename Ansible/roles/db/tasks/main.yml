@@ -1,0 +1,156 @@
+---
+- name: Verify the DR deployment scope
+  ansible.builtin.assert:
+    that:
+      - dr_db_name == 'dr_demo'
+      - dr_app_db_user == 'dr_demo_app'
+      - dr_db_host == '192.168.56.11'
+      - dr_db_port | int == 5432
+
+- name: Require the dedicated DR Vault password
+  ansible.builtin.assert:
+    that:
+      - vault_dr_demo_password is string
+      - vault_dr_demo_password | trim | length > 0
+  no_log: true
+
+- name: Read active IPv4 interfaces
+  ansible.builtin.command:
+    argv: [ip, -j, -4, address, show, up]
+  register: dr_db_interfaces
+  changed_when: false
+  check_mode: false
+
+- name: Verify the private address is present on an active interface
+  ansible.builtin.assert:
+    that:
+      - >-
+        dr_db_host in (dr_db_interfaces.stdout | from_json |
+        map(attribute='addr_info') | flatten | map(attribute='local') | list)
+
+- name: Verify PostgreSQL 14/main is already running
+  ansible.builtin.command:
+    argv: [pg_ctlcluster, "14", main, status]
+  changed_when: false
+  check_mode: false
+
+- name: Install PostgreSQL Python driver
+  ansible.builtin.apt:
+    name: python3-psycopg2
+    state: present
+
+- name: Read effective settings through the local PostgreSQL socket
+  community.postgresql.postgresql_query:
+    login_db: postgres
+    login_unix_socket: "{{ postgresql_socket_dir }}"
+    port: "{{ dr_db_port }}"
+    query: |
+      SELECT current_setting('server_version_num')::integer / 10000 AS major,
+             current_setting('config_file') AS conf,
+             current_setting('hba_file') AS hba,
+             current_setting('port')::integer AS port,
+             setting AS listener, source, sourcefile
+      FROM pg_settings WHERE name = 'listen_addresses'
+  become_user: postgres
+  register: dr_db_settings
+  changed_when: false
+  check_mode: false
+
+- name: Verify the active PostgreSQL version and configuration paths
+  ansible.builtin.assert:
+    that:
+      - dr_db_settings.query_result[0].major == 14
+      - dr_db_settings.query_result[0].port == (dr_db_port | int)
+      - dr_db_settings.query_result[0].conf == postgresql_conf_path
+      - dr_db_settings.query_result[0].hba == postgresql_hba_path
+      - dr_db_settings.query_result[0].listener in ['localhost', postgresql_listen_addresses]
+      - >-
+        dr_db_settings.query_result[0].source == 'default' or
+        dr_db_settings.query_result[0].sourcefile == postgresql_conf_path
+
+- name: Create the dedicated DR application login
+  community.postgresql.postgresql_user:
+    name: "{{ dr_app_db_user }}"
+    password: "{{ vault_dr_demo_password }}"
+    role_attr_flags: LOGIN,NOSUPERUSER,NOCREATEDB,NOCREATEROLE,NOREPLICATION,NOBYPASSRLS
+    login_unix_socket: "{{ postgresql_socket_dir }}"
+    port: "{{ dr_db_port }}"
+    state: present
+  environment:
+    PGOPTIONS: "-c password_encryption=scram-sha-256"
+  become_user: postgres
+  no_log: true
+
+- name: Create the isolated DR demonstration database
+  community.postgresql.postgresql_db:
+    name: "{{ dr_db_name }}"
+    owner: "{{ dr_app_db_user }}"
+    login_unix_socket: "{{ postgresql_socket_dir }}"
+    port: "{{ dr_db_port }}"
+    state: present
+  become_user: postgres
+  register: dr_database
+
+- name: Create the DR demonstration schema
+  community.postgresql.postgresql_query:
+    login_db: "{{ dr_db_name }}"
+    login_unix_socket: "{{ postgresql_socket_dir }}"
+    port: "{{ dr_db_port }}"
+    query:
+      - "GRANT USAGE, CREATE ON SCHEMA public TO {{ dr_app_db_user }}"
+      - |
+        CREATE TABLE IF NOT EXISTS public.records (
+          id UUID PRIMARY KEY,
+          value TEXT NOT NULL CHECK (char_length(value) <= 200),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+      - "ALTER TABLE public.records OWNER TO {{ dr_app_db_user }}"
+      - CREATE INDEX IF NOT EXISTS records_created_at_idx ON public.records (created_at)
+  become_user: postgres
+  when: not (ansible_check_mode and dr_database.changed)
+
+- name: Install DR TCP rules ahead of existing HBA rules
+  ansible.builtin.blockinfile:
+    path: "{{ postgresql_hba_path }}"
+    insertbefore: BOF
+    marker: "# {mark} ANSIBLE MANAGED DR DEMO TCP ACCESS"
+    backup: true
+    block: |
+      {% for cidr in dr_database_client_cidrs %}
+      host    {{ dr_db_name }}    {{ dr_app_db_user }}    {{ cidr }}    scram-sha-256
+      {% endfor %}
+      host    {{ dr_db_name }}    all    all    reject
+      host    all    {{ dr_app_db_user }}    all    reject
+  notify: Reload PostgreSQL 14/main
+
+- name: Preserve localhost and add the private PostgreSQL listener
+  ansible.builtin.lineinfile:
+    path: "{{ postgresql_conf_path }}"
+    regexp: '^\s*#?\s*listen_addresses\s*='
+    line: "listen_addresses = '{{ postgresql_listen_addresses }}'"
+    backup: true
+  register: dr_postgresql_listener
+  notify: Restart PostgreSQL 14/main
+
+- name: Parse the proposed PostgreSQL configuration before activation
+  community.postgresql.postgresql_query:
+    login_db: postgres
+    login_unix_socket: "{{ postgresql_socket_dir }}"
+    port: "{{ dr_db_port }}"
+    query: |
+      SELECT NOT EXISTS (SELECT FROM pg_hba_file_rules WHERE error IS NOT NULL)
+               AS hba_valid,
+             (SELECT setting FROM pg_file_settings
+              WHERE name = 'listen_addresses'
+              ORDER BY seqno DESC LIMIT 1) AS configured_listener
+  become_user: postgres
+  register: dr_postgresql_config_check
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Require valid HBA and the intended effective listener before activation
+  ansible.builtin.assert:
+    that:
+      - dr_postgresql_config_check.query_result[0].hba_valid
+      - dr_postgresql_config_check.query_result[0].configured_listener == postgresql_listen_addresses
+  when: not ansible_check_mode

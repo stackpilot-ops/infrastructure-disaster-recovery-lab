@@ -1,0 +1,28 @@
+---
+- name: Common configuration
+  hosts: 'managed:!gitlab_servers'
+  become: true
+  roles:
+    - common
+
+- name: Configure database servers
+  hosts: database
+  become: true
+  vars_files:
+    - group_vars/database/vault.yml
+  roles:
+    - db
+
+- name: Configure web servers
+  hosts: web
+  become: true
+  vars_files:
+    - group_vars/database/vault.yml
+  roles:
+    - web
+
+- name: Configure the local backup controller
+  hosts: backup_controller
+  become: true
+  roles:
+    - backup_controller

@@ -1,0 +1,26 @@
+---
+- name: Verify the live web recovery endpoints
+  hosts: web
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Confirm local health endpoint reports a reachable database
+      ansible.builtin.uri:
+        url: http://127.0.0.1/healthz
+        return_content: true
+        status_code: 200
+      register: health_response
+
+    - name: Require a healthy application response
+      ansible.builtin.assert:
+        that:
+          - health_response.json.status == 'ok'
+          - health_response.json.database == 'reachable'
+
+- name: Verify the selected archive on the backup controller
+  hosts: backup_controller
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Verify selected restore inputs
+      ansible.builtin.import_tasks: tasks/verify-restore-archive.yml

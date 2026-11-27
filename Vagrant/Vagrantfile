@@ -1,0 +1,91 @@
+servers = {
+  "ansible" => {
+    "ip"     => "192.168.56.5",
+    "memory" => 2048,
+    "cpus"   => 2,
+    "role"   => "ansible"
+  },
+
+  "web1" => {
+    "ip"     => "192.168.56.9",
+    "memory" => 2048,
+    "cpus"   => 2,
+    "role"   => "web"
+  },
+
+  "web2" => {
+    "ip"     => "192.168.56.10",
+    "memory" => 2048,
+    "cpus"   => 2,
+    "role"   => "web"
+  },
+
+  "db1" => {
+    "ip"     => "192.168.56.11",
+    "memory" => 2048,
+    "cpus"   => 2,
+    "role"   => "db"
+  },
+
+  "gitlab" => {
+    "ip"     => "192.168.56.20",
+    "memory" => 6144,
+    "cpus"   => 2,
+    "role"   => "gitlab"
+  }
+}
+
+Vagrant.configure("2") do |config|
+  config.vm.box = "ubuntu/jammy64"
+
+  servers.each do |name, options|
+    config.vm.define name do |machine|
+      machine.vm.hostname = name
+
+      machine.vm.network "private_network",
+        ip: options["ip"],
+        name: "VirtualBox Host-Only Ethernet Adapter"
+
+      machine.vm.provider "virtualbox" do |vb|
+        vb.name = name
+        vb.memory = options["memory"]
+        vb.cpus = options["cpus"]
+      end
+
+      if options["role"] == "ansible"
+        machine.vm.synced_folder "../Ansible",
+          "/home/vagrant/ansible",
+          owner: "vagrant",
+          group: "vagrant"
+      end
+
+      machine.vm.provision "shell",
+        path: "scripts/common.sh"
+
+      if options["role"] == "web"
+        machine.vm.provision "shell",
+          path: "scripts/web.sh"
+
+      elsif options["role"] == "db"
+        machine.vm.provision "shell",
+          path: "scripts/db1.sh"
+
+      elsif options["role"] == "ansible"
+        machine.vm.provision "shell",
+          path: "scripts/ansible.sh"
+
+      elsif options["role"] == "gitlab"
+        machine.vm.provision "shell",
+          path: "scripts/gitlab.sh"
+      end
+
+      if options["role"] != "ansible"
+        machine.vm.provision "shell",
+          path: "scripts/ansible-managed.sh",
+          env: {
+            "DR_LAB_CONTROLLER_KEY_FINGERPRINT" => ENV.fetch("DR_LAB_CONTROLLER_KEY_FINGERPRINT", "")
+          }
+      end
+    end
+  end
+end

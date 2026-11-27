@@ -1,0 +1,11 @@
+---
+- name: Restart PostgreSQL 14/main
+  ansible.builtin.systemd_service:
+    name: "{{ postgresql_service }}"
+    state: restarted
+
+- name: Reload PostgreSQL 14/main
+  ansible.builtin.systemd_service:
+    name: "{{ postgresql_service }}"
+    state: reloaded
+  when: not dr_postgresql_listener.changed

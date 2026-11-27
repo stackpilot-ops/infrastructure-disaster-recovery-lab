@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the DR demonstration backup every 15 minutes
+
+[Timer]
+OnCalendar={{ dr_backup_calendar }}
+Persistent=true
+Unit=dr-demo-backup.service
+
+[Install]
+WantedBy=timers.target

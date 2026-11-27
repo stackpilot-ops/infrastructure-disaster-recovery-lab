@@ -1,0 +1,79 @@
+import os
+import uuid
+
+import psycopg2
+from flask import Flask, jsonify, request
+from psycopg2.extras import RealDictCursor
+
+
+app = Flask(__name__)
+
+
+def database_connection():
+    return psycopg2.connect(
+        host=os.environ["DR_DB_HOST"],
+        port=os.environ["DR_DB_PORT"],
+        dbname=os.environ["DR_DB_NAME"],
+        user=os.environ["DR_DB_USER"],
+        password=os.environ["DR_DB_PASSWORD"],
+        connect_timeout=3,
+    )
+
+
+@app.get("/healthz")
+def healthz():
+    try:
+        with database_connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+        return jsonify(status="ok", database="reachable", node="{{ inventory_hostname }}")
+    except Exception:
+        # Deliberately avoid returning driver or connection details to callers.
+        return jsonify(status="degraded", database="unreachable", node="{{ inventory_hostname }}"), 503
+
+
+@app.post("/records")
+def create_record():
+    payload = request.get_json(silent=True)
+    value = payload.get("value") if isinstance(payload, dict) else None
+
+    if not isinstance(value, str) or not value.strip() or len(value) > 200:
+        return jsonify(error="value must be a non-empty string of at most 200 characters"), 400
+
+    record_id = str(uuid.uuid4())
+    with database_connection() as connection:
+        with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                """
+                INSERT INTO records (id, value)
+                VALUES (%s, %s)
+                RETURNING id::text, value, created_at
+                """,
+                (record_id, value.strip()),
+            )
+            record = dict(cursor.fetchone())
+    record["created_at"] = record["created_at"].isoformat()
+    return jsonify(record), 201
+
+
+@app.get("/records/<record_id>")
+def get_record(record_id):
+    try:
+        normalized_id = str(uuid.UUID(record_id))
+    except ValueError:
+        return jsonify(error="record id must be a UUID"), 400
+
+    with database_connection() as connection:
+        with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                "SELECT id::text, value, created_at FROM records WHERE id = %s",
+                (normalized_id,),
+            )
+            record = cursor.fetchone()
+
+    if record is None:
+        return jsonify(error="record not found"), 404
+
+    result = dict(record)
+    result["created_at"] = result["created_at"].isoformat()
+    return jsonify(result)

@@ -1,0 +1,90 @@
+---
+# Called by both preflight and restore. All paths are on the controller.
+- name: Require an exact db1 DR archive basename
+  ansible.builtin.assert:
+    that:
+      - restore_archive | default('') is string
+      - >-
+        restore_archive | default('') is regex(
+        'dr_demo-db1-[0-9]{8}T[0-9]{6}Z[.]dump', match_type='fullmatch')
+    fail_msg: Supply the basename of a dr_demo archive from db1.
+
+- name: Resolve the selected archive within the db1 backup directory
+  ansible.builtin.set_fact:
+    restore_source_path: "{{ dr_backup_root }}/db1/{{ restore_archive }}"
+    restore_backup_id: "{{ restore_archive | regex_replace('^dr_demo-db1-|[.]dump$', '') }}"
+
+- name: Verify the archive and manifest are nonempty regular files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - "{{ restore_source_path }}"
+    - "{{ restore_source_path }}.manifest"
+  delegate_to: localhost
+  become: false
+  register: restore_input_files
+
+- name: Require both selected input files
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - item.stat.size | default(0) > 0
+    fail_msg: A selected restore input is missing, empty, or is not a regular file.
+  loop: "{{ restore_input_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Read the selected archive manifest
+  ansible.builtin.slurp:
+    src: "{{ restore_source_path }}.manifest"
+  delegate_to: localhost
+  become: false
+  register: restore_manifest
+  no_log: true
+
+- name: Parse manifest fields
+  ansible.builtin.set_fact:
+    restore_manifest_lines: "{{ (restore_manifest.content | b64decode).splitlines() }}"
+  no_log: true
+
+- name: Require matching archive identity and one well-formed SHA-256
+  vars:
+    manifest_sha256: "{{ restore_manifest_lines | select('match', '^sha256=') | list }}"
+  ansible.builtin.assert:
+    that:
+      - restore_manifest_lines | select('match', '^archive=') | list == ['archive=' ~ restore_archive]
+      - restore_manifest_lines | select('match', '^database=') | list == ['database=dr_demo']
+      - restore_manifest_lines | select('match', '^source_host=') | list == ['source_host=db1']
+      - restore_manifest_lines | select('match', '^backup_id=') | list == ['backup_id=' ~ restore_backup_id]
+      - restore_manifest_lines | select('match', '^created_utc=') | list == ['created_utc=' ~ restore_backup_id]
+      - restore_manifest_lines | select('match', '^archive_validation=') | list == ['archive_validation=pg_restore --list']
+      - manifest_sha256 | length == 1
+      - manifest_sha256[0] is regex('sha256=[a-f0-9]{64}', match_type='fullmatch')
+    fail_msg: The selected manifest has missing, duplicate, or inconsistent restore metadata.
+
+- name: Record the manifest checksum
+  ansible.builtin.set_fact:
+    restore_expected_sha256: "{{ (restore_manifest_lines | select('match', '^sha256=') | first) | regex_replace('^sha256=', '') }}"
+
+- name: Calculate the archive SHA-256 on the controller
+  ansible.builtin.stat:
+    path: "{{ restore_source_path }}"
+    follow: false
+    checksum_algorithm: sha256
+    get_mime: false
+    get_attributes: false
+  delegate_to: localhost
+  become: false
+  register: restore_controller_archive
+
+- name: Require the controller checksum to match the manifest
+  ansible.builtin.assert:
+    that:
+      - restore_controller_archive.stat.isreg | default(false)
+      - restore_controller_archive.stat.checksum | default('') == restore_expected_sha256
+    fail_msg: The selected archive does not match the manifest SHA-256.
+    success_msg: "Verified {{ restore_archive }} SHA-256 {{ restore_expected_sha256 }}"

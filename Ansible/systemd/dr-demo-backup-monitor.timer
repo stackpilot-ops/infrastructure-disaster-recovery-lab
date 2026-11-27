@@ -1,0 +1,11 @@
+[Unit]
+Description=Check DR demonstration PostgreSQL backups every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:02/5:00 UTC
+AccuracySec=1s
+Persistent=true
+Unit=dr-demo-backup-monitor.service
+
+[Install]
+WantedBy=timers.target

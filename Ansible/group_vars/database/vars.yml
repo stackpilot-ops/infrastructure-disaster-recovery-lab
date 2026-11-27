@@ -1,0 +1,11 @@
+---
+postgresql_service: postgresql@14-main
+postgresql_config_dir: /etc/postgresql/14/main
+postgresql_conf_path: "{{ postgresql_config_dir }}/postgresql.conf"
+postgresql_hba_path: "{{ postgresql_config_dir }}/pg_hba.conf"
+postgresql_socket_dir: /var/run/postgresql
+postgresql_listen_addresses: "localhost,{{ dr_db_host }}"
+
+dr_database_client_cidrs:
+  - 192.168.56.9/32
+  - 192.168.56.10/32

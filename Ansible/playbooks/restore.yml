@@ -1,0 +1,159 @@
+---
+- name: Restore the DR archive into the isolated drill database on db1
+  hosts: db1
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    confirm_isolated_restore: false
+    restore_psql_argv:
+      - psql
+      - --no-psqlrc
+      - --no-password
+      - --host=/var/run/postgresql
+      - --port=5432
+      - --username=postgres
+      - --set=ON_ERROR_STOP=1
+    restore_staged_archive: "{{ restore_work_dir.path }}/{{ restore_archive }}"
+
+  pre_tasks:
+    - name: Require approval and the expected DR scope
+      ansible.builtin.assert:
+        that:
+          - confirm_isolated_restore is sameas true
+          - not ansible_check_mode
+          - inventory_hostname == 'db1'
+          - ansible_host == '192.168.56.11'
+          - dr_db_name == 'dr_demo'
+          - dr_app_db_user == 'dr_demo_app'
+        fail_msg: >-
+          This drill requires confirm_isolated_restore=true as a JSON boolean
+          and runs only on db1 against a fresh dr_demo_restore_drill database.
+
+    - name: Verify selected restore inputs
+      ansible.builtin.import_tasks: tasks/verify-restore-archive.yml
+
+    - name: Check whether the isolated target exists
+      ansible.builtin.command:
+        argv: "{{ restore_psql_argv + restore_check_args }}"
+      vars:
+        restore_check_args:
+          - --dbname=postgres
+          - --tuples-only
+          - --no-align
+          - --command
+          - SELECT 1 FROM pg_catalog.pg_database WHERE datname = 'dr_demo_restore_drill';
+      become_user: postgres
+      register: restore_existing_database
+      changed_when: false
+
+    - name: Require a fresh target
+      ansible.builtin.assert:
+        that: restore_existing_database.stdout | trim == ''
+        fail_msg: dr_demo_restore_drill already exists. Preserve it and obtain separate cleanup approval.
+
+  tasks:
+    - name: Stage and restore into the isolated target
+      block:
+        - name: Allocate private restore staging on db1
+          ansible.builtin.tempfile:
+            state: directory
+            path: "{{ dr_backup_staging_dir }}"
+            prefix: .restore-drill-
+          become_user: postgres
+          register: restore_work_dir
+
+        - name: Stage the selected archive
+          ansible.builtin.copy:
+            src: "{{ restore_source_path }}"
+            dest: "{{ restore_staged_archive }}"
+            owner: postgres
+            group: postgres
+            mode: "0600"
+
+        - name: Calculate the staged SHA-256 on db1
+          ansible.builtin.stat:
+            path: "{{ restore_staged_archive }}"
+            follow: false
+            checksum_algorithm: sha256
+            get_mime: false
+            get_attributes: false
+          become_user: postgres
+          register: restore_staged_file
+
+        - name: Require a matching staged archive
+          ansible.builtin.assert:
+            that:
+              - restore_staged_file.stat.isreg | default(false)
+              - restore_staged_file.stat.checksum | default('') == restore_expected_sha256
+            fail_msg: The staged archive does not match the controller manifest SHA-256.
+
+        - name: Check the archive catalog before creating the target
+          ansible.builtin.command:
+            argv: [pg_restore, --list, "{{ restore_staged_archive }}"]
+          become_user: postgres
+          changed_when: false
+
+        - name: Create the test database from template0 with connections initially disabled
+          ansible.builtin.command:
+            argv: "{{ restore_psql_argv + restore_create_args }}"
+          vars:
+            restore_create_args:
+              - --dbname=postgres
+              - --command
+              - CREATE DATABASE dr_demo_restore_drill WITH OWNER postgres TEMPLATE template0 ALLOW_CONNECTIONS false;
+          become_user: postgres
+          changed_when: true
+
+        - name: Restrict the test database to administrator connections
+          ansible.builtin.command:
+            argv: "{{ restore_psql_argv + restore_access_args }}"
+          vars:
+            restore_access_args:
+              - --dbname=postgres
+              - --single-transaction
+              - --command
+              - REVOKE CONNECT, TEMPORARY ON DATABASE dr_demo_restore_drill FROM PUBLIC;
+              - --command
+              - ALTER DATABASE dr_demo_restore_drill ALLOW_CONNECTIONS true;
+          become_user: postgres
+          changed_when: true
+
+        - name: Set the test schema privileges for importing as the DR role
+          ansible.builtin.command:
+            argv: "{{ restore_psql_argv + restore_schema_args }}"
+          vars:
+            restore_schema_args:
+              - --dbname=dr_demo_restore_drill
+              - --single-transaction
+              - --command
+              - REVOKE ALL ON SCHEMA public FROM PUBLIC;
+              - --command
+              - GRANT USAGE, CREATE ON SCHEMA public TO dr_demo_app;
+          become_user: postgres
+          changed_when: true
+
+        - name: Restore application objects into the fixed test database
+          ansible.builtin.command:
+            argv:
+              - pg_restore
+              - --host=/var/run/postgresql
+              - --port=5432
+              - --username=postgres
+              - --no-password
+              - --role=dr_demo_app
+              - --no-owner
+              - --no-privileges
+              - --no-tablespaces
+              - --single-transaction
+              - --dbname=dr_demo_restore_drill
+              - "{{ restore_staged_archive }}"
+          become_user: postgres
+          changed_when: true
+
+      always:
+        - name: Remove this run's private staged files
+          ansible.builtin.file:
+            path: "{{ restore_work_dir.path }}"
+            state: absent
+          when: (restore_work_dir | default({})).path is defined

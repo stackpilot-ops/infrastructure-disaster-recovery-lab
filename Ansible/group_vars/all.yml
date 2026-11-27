@@ -1,0 +1,27 @@
+---
+common_packages:
+  - curl
+  - wget
+  - vim
+  - htop
+  - git
+  - unzip
+  - acl
+
+# dr_demo is the live demo database used by the API and backup job.
+# The recovery playbook creates and restores into a separate, fresh
+# dr_demo_restore_drill database. The live database stays in service.
+dr_db_name: dr_demo
+dr_app_db_user: dr_demo_app
+dr_db_host: 192.168.56.11
+dr_db_port: 5432
+
+# The Ansible VM is the off-database-host backup location for this local MVP.
+# It is not a substitute for an off-site or immutable production backup.
+dr_backup_root: /var/lib/dr-demo/backups
+dr_backup_staging_dir: /var/lib/dr-demo/staging
+dr_backup_calendar: "*-*-* *:00/15:00"
+ansible_project_path: /home/vagrant/dr-lab-ansible
+backup_controller_user: vagrant
+backup_vault_password_file: /etc/dr-demo/backup-vault-password
+backup_known_hosts_file: /etc/dr-demo/backup-known-hosts

@@ -1,0 +1,4 @@
+---
+# Reference only. Add this key interactively to the encrypted
+# group_vars/database/vault.yml in the private control-node working copy.
+vault_dr_demo_password:

@@ -1,0 +1,24 @@
+[Unit]
+Description=Check DR demonstration PostgreSQL backup health
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/
+UMask=0077
+TimeoutStartSec=90s
+TimeoutStopSec=10s
+KillMode=control-group
+Restart=no
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dr-demo-backup-monitor
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+InaccessiblePaths=-/etc/dr-demo/backup-vault-password
+LoadCredential=db1-ssh-key:/home/vagrant/.ssh/ansible_ed25519
+ExecStart=/usr/bin/python3 -I -B -u /usr/local/libexec/dr-demo/monitor_backups.py --ssh-identity=${CREDENTIALS_DIRECTORY}/db1-ssh-key

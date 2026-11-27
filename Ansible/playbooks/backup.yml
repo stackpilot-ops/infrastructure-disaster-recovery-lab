@@ -1,0 +1,161 @@
+---
+- name: Create and verify an off-database-host PostgreSQL backup
+  hosts: database
+  become: true
+  gather_facts: false
+  vars:
+    backup_filename: "{{ dr_db_name }}-{{ inventory_hostname }}-{{ backup_id }}.dump"
+    local_backup_dir: "{{ dr_backup_root }}/{{ inventory_hostname }}"
+    local_backup_path: "{{ local_backup_dir }}/{{ backup_filename }}"
+    staged_local_archive: "{{ local_backup_work.path }}/{{ backup_filename }}"
+    staged_remote_archive: "{{ remote_backup_work.path }}/{{ backup_filename }}"
+
+  pre_tasks:
+    - name: Assert the backup scope is the isolated DR demonstration database
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == 'db1'
+          - dr_db_name == 'dr_demo'
+          - dr_app_db_user == 'dr_demo_app'
+        fail_msg: This backup is limited to dr_demo on db1 using dr_demo_app.
+
+    - name: Set the timestamp for this archive and its manifest
+      ansible.builtin.set_fact:
+        backup_id: "{{ lookup('ansible.builtin.pipe', 'date -u +%Y%m%dT%H%M%SZ') }}"
+
+    - name: Ensure the off-host backup directory exists
+      ansible.builtin.file:
+        path: "{{ local_backup_dir }}"
+        state: directory
+        owner: "{{ backup_controller_user }}"
+        group: "{{ backup_controller_user }}"
+        mode: "0700"
+      delegate_to: localhost
+
+  tasks:
+    - name: Stage and publish a verified backup
+      block:
+        - name: Create a private controller work directory as the Ansible process user
+          ansible.builtin.tempfile:
+            state: directory
+            path: "{{ local_backup_dir }}"
+            prefix: .backup-
+          delegate_to: localhost
+          become: false
+          register: local_backup_work
+
+        - name: Create a private database-node work directory
+          ansible.builtin.tempfile:
+            state: directory
+            path: "{{ dr_backup_staging_dir }}"
+            prefix: .backup-
+          become_user: postgres
+          register: remote_backup_work
+
+        - name: Create the custom-format PostgreSQL archive on db1
+          ansible.builtin.command:
+            argv:
+              - pg_dump
+              - --host=/var/run/postgresql
+              - "--port={{ dr_db_port }}"
+              - --username=postgres
+              - --no-password
+              - "--role={{ dr_app_db_user }}"
+              - --format=custom
+              - --no-privileges
+              - --file
+              - "{{ staged_remote_archive }}"
+              - "{{ dr_db_name }}"
+          become_user: postgres
+          changed_when: true
+
+        - name: Validate the PostgreSQL archive listing before transfer
+          ansible.builtin.command:
+            argv:
+              - pg_restore
+              - --list
+              - "{{ staged_remote_archive }}"
+          become_user: postgres
+          changed_when: false
+
+        - name: Fetch the archive and validate the transfer checksum
+          ansible.builtin.fetch:
+            src: "{{ staged_remote_archive }}"
+            dest: "{{ staged_local_archive }}"
+            flat: true
+            validate_checksum: true
+
+        - name: Set the controller archive owner and mode
+          ansible.builtin.file:
+            path: "{{ staged_local_archive }}"
+            state: file
+            owner: "{{ backup_controller_user }}"
+            group: "{{ backup_controller_user }}"
+            mode: "0600"
+          delegate_to: localhost
+
+        - name: Calculate the staged archive SHA-256
+          ansible.builtin.command:
+            argv:
+              - sha256sum
+              - "{{ staged_local_archive }}"
+          delegate_to: localhost
+          changed_when: false
+          register: local_backup_checksum
+
+        - name: Stage the manifest
+          ansible.builtin.copy:
+            dest: "{{ staged_local_archive }}.manifest"
+            owner: "{{ backup_controller_user }}"
+            group: "{{ backup_controller_user }}"
+            mode: "0600"
+            content: |
+              backup_id={{ backup_id }}
+              created_utc={{ backup_id }}
+              database={{ dr_db_name }}
+              source_host={{ inventory_hostname }}
+              archive={{ backup_filename }}
+              sha256={{ local_backup_checksum.stdout.split()[0] }}
+              archive_validation=pg_restore --list
+          delegate_to: localhost
+
+        - name: Publish the archive without replacing an existing file
+          ansible.builtin.command:
+            argv: [ln, -T, --, "{{ staged_local_archive }}", "{{ local_backup_path }}"]
+          delegate_to: localhost
+          register: published_archive
+          changed_when: published_archive.rc == 0
+
+        - name: Publish the manifest without replacing an existing file
+          ansible.builtin.command:
+            argv: [ln, -T, --, "{{ staged_local_archive }}.manifest", "{{ local_backup_path }}.manifest"]
+          delegate_to: localhost
+          changed_when: true
+
+      rescue:
+        - name: Remove this run's published archive if manifest publication failed
+          ansible.builtin.file:
+            path: "{{ local_backup_path }}"
+            state: absent
+          delegate_to: localhost
+          when: (published_archive | default({})).get('rc', 1) == 0
+
+        - name: Report the original backup failure
+          ansible.builtin.fail:
+            msg: "Backup failed at {{ ansible_failed_task.name }}. See the original task error above."
+
+      always:
+        - name: Clean both private work directories
+          block:
+            - name: Remove this run's database-node work directory
+              ansible.builtin.file:
+                path: "{{ remote_backup_work.path }}"
+                state: absent
+              when: (remote_backup_work | default({})).path is defined
+          always:
+            - name: Remove this run's controller work directory
+              ansible.builtin.file:
+                path: "{{ local_backup_work.path }}"
+                state: absent
+              delegate_to: localhost
+              when: (local_backup_work | default({})).path is defined

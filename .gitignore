@@ -1,0 +1,80 @@
+# Vagrant runtime and generated lab bootstrap exchange
+**/.vagrant/
+/Vagrant/keys/
+
+# Local SSH and cloud credentials
+**/.ssh/
+**/.aws/
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+id_ecdsa_sk
+id_ed25519_sk
+*.ppk
+
+# Terraform runtime and local inputs
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+terraform.tfvars.json
+*.auto.tfvars
+*.auto.tfvars.json
+
+# Ansible runtime and local Vault files. Keep vault.example.yml.
+Ansible/.ansible/
+Ansible/**/*.retry
+Ansible/**/vault.yml
+Ansible/**/vault.yaml
+Ansible/**/vault.yml.*
+Ansible/**/vault.yaml.*
+Ansible/**/vault.yml~
+Ansible/**/vault.yaml~
+Ansible/**/vault.bak
+Ansible/**/vault.local.*
+Ansible/**/vault-copy*
+*.vault-pass
+*.vault-pass.*
+vault-password-file*
+backup-vault-password*
+.backup-vault-password.*
+
+# PostgreSQL runtime artifacts and backup exports
+Ansible/artifacts/
+**/dr-backups/
+*.dump
+*.dump.*
+# The dump rule above covers .dump.manifest files and their temporary variants.
+dr_demo-db1-*.manifest
+dr_demo-db1-*.manifest.*
+dr_demo-db1-*.manifest~
+*.sql.gz
+*.sql.bz2
+*.sql.xz
+*.sql.zst
+
+# Staging, local secrets and private evidence
+**/.local-stage/
+**/.local-secrets/
+**/private-evidence/
+**/diagnostics-private/
+*.log
+*.log.*
+.env
+.env.*
+!.env.example
+
+# Python runtime and test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Windows
+Thumbs.db

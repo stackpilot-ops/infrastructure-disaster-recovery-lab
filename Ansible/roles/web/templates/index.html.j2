@@ -1,0 +1,8 @@
+<h1>{{ inventory_hostname }}</h1>
+
+<p>Environment: {{ server_environment }}</p>
+<p>Owner: {{ server_owner }}</p>
+
+<p>IP: {{ ansible_default_ipv4.address }}</p>
+<p>RAM: {{ ansible_memtotal_mb }} MB</p>
+<p>CPU: {{ ansible_processor_vcpus }}</p>
