@@ -1,64 +1,71 @@
 # Lab architecture
 
-The verified DR workflow uses four Ubuntu VMs on one VirtualBox host-only
-network. Vagrant defines the VMs and addresses. Ansible configures the web
-nodes and PostgreSQL and installs the backup units. The controller has a
-separately installed monitoring service and timer. The optional GitLab VM
-is outside the verified workflow.
+The disaster recovery workflow uses four Ubuntu VMs on one VirtualBox
+host-only network. Vagrant defines the topology and Ansible configures the
+application and database. The controller stores backups and runs separate
+systemd timers for backup and monitoring. GitLab is optional.
 
-~~~mermaid
-flowchart LR
-  U["Lab client"]
-  subgraph Host["One VirtualBox host"]
-    W1["web1 · 192.168.56.9<br/>Nginx → Gunicorn → Flask"]
-    W2["web2 · 192.168.56.10<br/>Nginx → Gunicorn → Flask"]
-    subgraph DB["db1 · 192.168.56.11 · PostgreSQL 14"]
-      Live[("dr_demo · live API data")]
-      Drill[("dr_demo_restore_drill")]
+```mermaid
+flowchart TB
+    Operator["Operator / reviewer"]
+
+    subgraph Network ["VirtualBox host-only network"]
+        subgraph Control ["Control / operations · ansible · 192.168.56.5"]
+            Ansible["Ansible playbooks"]
+            Backup["Backup timer · every 15 min"]
+            Store[("Custom-format dumps<br/>and SHA-256 manifests")]
+            Monitor["Monitoring timer · every 5 min"]
+            Checks["Read-only checks<br/>Freshness and SHA-256 integrity<br/>Backup unit state and disk capacity"]
+        end
+
+        subgraph Web ["Application tier"]
+            Web1["web1 · 192.168.56.9<br/>Nginx · Gunicorn · Flask"]
+            Web2["web2 · 192.168.56.10<br/>Nginx · Gunicorn · Flask"]
+        end
+
+        subgraph Database ["Database / recovery · db1 · 192.168.56.11"]
+            Live[("dr_demo<br/>Live database · PostgreSQL 14")]
+            Drill[("dr_demo_restore_drill<br/>Isolated restore target")]
+        end
+
+        GitLab["gitlab · 192.168.56.20<br/>Optional<br/>Outside verified workflow"]
     end
-    subgraph Controller["ansible · 192.168.56.5"]
-      Timer["Backup timer · every 15 min"]
-      Store[("Archives and SHA-256 manifests")]
-      Monitor["Monitoring timer and service · every 5 min"]
-      Journal[("Local systemd journal")]
-      Retention["Operator-run retention dry-run"]
-    end
-    W1 -->|PostgreSQL| Live
-    W2 -->|PostgreSQL| Live
-    Timer -->|Ansible runs pg_dump on db1| Live
-    Live -->|Archive fetched by Ansible| Store
-    Store -.->|Operator-approved isolated restore| Drill
-    Monitor -->|Reads the newest complete pair| Store
-    Monitor -->|Reads backup unit state| Timer
-    Monitor -->|Pinned SSH capacity probe| DB
-    Monitor -->|Check result| Journal
-    Retention -->|Reads and verifies pairs| Store
-  end
-  U -->|HTTP| W1
-  U -->|HTTP| W2
-~~~
 
-## Data flow and controls
+    Operator -->|Runs Ansible| Ansible
+    Operator -->|HTTP /healthz and API| Web1
+    Operator -->|HTTP /healthz and API| Web2
+    Web1 -->|PostgreSQL| Live
+    Web2 -->|PostgreSQL| Live
+    Backup -->|Ansible runs pg_dump| Live
+    Live -->|Dump fetched by Ansible| Store
+    Monitor --> Checks
+    Checks -->|Verifies newest complete pair| Store
+    Store -. Selected dump .-> Drill
+    Ansible -. Operator-approved restore .-> Drill
+```
 
-1. Both API instances use `dr_demo_app` to access `dr_demo`. PostgreSQL
-   permits the DR database and role pair from web1 and web2 on the private
-   network.
-2. Every 15 minutes, the controller uses a pinned db1 host key to run the
-   backup play. It validates the archive catalog and transfer checksum, then
-   publishes private archive and manifest files on the controller.
-3. Every five minutes, a separate controller timer starts the read-only
-   monitor. It checks the newest complete pair, freshness, backup unit
-   state, and disk capacity. Its db1 probe uses pinned SSH and its results
-   stay in the local journal. The operator can separately run retention
-   inventory against all complete pairs.
-4. The restore play checks the selected archive on the controller and
-   after transfer. With operator approval, it restores into a fresh
-   database on db1 in one transaction. Both APIs continue using the live
-   database.
-5. The controller and db1 share a physical host. VM-level backup separation
-   and database-level restore isolation leave complete host loss outside
-   the recovery scope.
+## Notes
 
-See the [restore evidence](phase-6-restore-evidence.md),
-[monitoring and retention runbook](backup-retention-and-monitoring.md), and
-[security and limitations](security-and-limitations.md).
+- Both APIs use `dr_demo_app` to connect to `dr_demo`. PostgreSQL permits
+  that database and role pair from the two web nodes over the private
+  network. API traffic uses unauthenticated HTTP.
+- The backup play connects to db1 with pinned SSH, validates the archive
+  catalog and transfer checksum, and publishes the dump and manifest on
+  the controller. The independent monitor checks backup and systemd state
+  and controller and db1 disk capacity. It uses pinned SSH for the db1
+  probe and writes results to the local systemd journal.
+- Dashed arrows mark the operator-approved restore. The play verifies the
+  selected archive before and after transfer and restores it in one
+  transaction. Both APIs continue using `dr_demo`. Retention is a separate,
+  read-only comparison.
+- All four core VMs share one physical host. Recovery from complete host
+  loss is outside the lab's scope. The lab has no off-host replication,
+  external alerting, immutable backup storage, configured backup encryption
+  at rest, automatic failover, or automated retention deletion.
+
+The diagram reflects the verified lab topology and recovery workflow.
+**Full clean-clone rehearsal remains pending.**
+
+[Restore evidence](phase-6-restore-evidence.md) ·
+[Monitoring and retention](backup-retention-and-monitoring.md) ·
+[Security and limitations](security-and-limitations.md)

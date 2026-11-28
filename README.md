@@ -19,7 +19,7 @@ retention comparison.
 The four core VMs are configured for 8 GiB RAM and eight vCPUs in total.
 Allow additional RAM for the host. The optional GitLab VM adds 6 GiB and
 two vCPUs. All VMs in the verified workflow share one VirtualBox host.
-See the [architecture diagram](docs/architecture.md).
+See the [architecture diagram and recovery flow](docs/architecture.md).
 
 ## Evidence
 
